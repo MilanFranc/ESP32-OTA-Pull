@@ -35,146 +35,36 @@ SOFTWARE.
 class ESP32OTAPull
 {
 public:
-    enum ActionType { DONT_DO_UPDATE, UPDATE_BUT_NO_BOOT, UPDATE_AND_BOOT };
+    enum ActionType {
+        DONT_DO_UPDATE,
+        UPDATE_BUT_NO_BOOT,
+        UPDATE_AND_BOOT
+    };
 
     // Return codes from CheckForOTAUpdate
-    enum ErrorCode { UPDATE_AVAILABLE = -3, NO_UPDATE_PROFILE_FOUND = -2, NO_UPDATE_AVAILABLE = -1, UPDATE_OK = 0, HTTP_FAILED = 1, WRITE_ERROR = 2, JSON_PROBLEM = 3, OTA_UPDATE_FAIL = 4 };
+    enum ErrorCode {
+        UPDATE_AVAILABLE = -3,
+        NO_UPDATE_PROFILE_FOUND = -2,
+        NO_UPDATE_AVAILABLE = -1,
+        UPDATE_OK = 0,
+        HTTP_FAILED = 1,
+        WRITE_ERROR = 2,
+        JSON_PROBLEM = 3,
+        OTA_UPDATE_FAIL = 4
+    };
 
-private:
-    void (*Callback)(int offset, int totallength) = NULL;
-    ActionType Action = UPDATE_AND_BOOT;
-    String Board      = ARDUINO_BOARD;
-    String Device     = "";
-    String Config     = "";
-    String CVersion   = "";
-    bool DowngradesAllowed = false;
-    bool SerialDebug = false;
-    
-    // HTTPS/SSL configuration
-    const char* RootCA = NULL;
-    const char* ClientCert = NULL;
-    const char* ClientKey = NULL;
-    bool InsecureConnection = false;
-    bool UseHTTPS = false;
-
-    void ConfigureHTTPClient(HTTPClient& http, const char* url)
-    {
-        UseHTTPS = strncmp(url, "https://", 8) == 0;
-        
-        if (UseHTTPS)
-        {
-            WiFiClientSecure* secureClient = new WiFiClientSecure();
-            
-            if (InsecureConnection)
-            {
-                secureClient->setInsecure();
-                if (SerialDebug)
-                    Serial.println("HTTPS: Using insecure connection (no certificate verification)");
-            }
-            else if (RootCA != NULL)
-            {
-                secureClient->setCACert(RootCA);
-                if (SerialDebug)
-                    Serial.println("HTTPS: Using provided root CA certificate");
-            }
-            else
-            {
-                // Use built-in root certificates if available
-                secureClient->setInsecure(); // Fallback to insecure if no CA provided
-                if (SerialDebug)
-                    Serial.println("HTTPS: No root CA provided, falling back to insecure connection");
-            }
-            
-            // Set client certificate if provided
-            if (ClientCert != NULL && ClientKey != NULL)
-            {
-                secureClient->setCertificate(ClientCert);
-                secureClient->setPrivateKey(ClientKey);
-                if (SerialDebug)
-                    Serial.println("HTTPS: Using client certificate authentication");
-            }
-            
-            http.begin(*secureClient, url);
-            
-            // Note: WiFiClientSecure object will be managed by HTTPClient
-            // and cleaned up when http.end() is called
-        }
-        else
-        {
-            http.begin(url);
-        }
-        
-        http.useHTTP10(true);
-    }
-
-    int DoOTAUpdate(const char* URL, ActionType Action)
-    {
-        HTTPClient http;
-        ConfigureHTTPClient(http, URL);
-
-        // Send HTTP GET request
-        int httpResponseCode = http.GET();
-
-        if (httpResponseCode == 200)
-        {
-            int totalLength = http.getSize();
-
-            // this is required to start firmware update process
-            if (!Update.begin(UPDATE_SIZE_UNKNOWN))
-                return OTA_UPDATE_FAIL;
-
-            // create buffer for read
-            uint8_t buff[1280] = { 0 };
-
-            // get tcp stream
-            WiFiClient* stream = http.getStreamPtr();
-
-            // read all data from server
-            int offset = 0;
-            while (http.connected() && offset < totalLength)
-            {
-                size_t sizeAvail = stream->available();
-                if (sizeAvail > 0)
-                {
-                    size_t bytes_to_read = min(sizeAvail, sizeof(buff));
-                    size_t bytes_read = stream->readBytes(buff, bytes_to_read);
-                    size_t bytes_written = Update.write(buff, bytes_read);
-                    if (bytes_read != bytes_written)
-                    {
-                        // Serial.printf("Unexpected error in OTA: %d %d %d\n", bytes_to_read, bytes_read, bytes_written);
-                        break;
-                    }
-                    offset += bytes_written;
-                    if (Callback != NULL)
-                        Callback(offset, totalLength);
-                }
-            }
-
-            if (offset == totalLength)
-            {
-                Update.end(true);
-                delay(1000);
-
-                // Restart ESP32 to see changes
-                if (Action == UPDATE_BUT_NO_BOOT)
-                    return UPDATE_OK;
-                ESP.restart();
-            }
-            return WRITE_ERROR;
-        }
-
-        http.end();
-        return httpResponseCode;
-    }
+    typedef void (*OTAPullUpdateProgressCallback)(int offset, int totallength);
 
 public:
+    ESP32OTAPull();
+
     /// @brief Set the root CA certificate for HTTPS connections
     /// @param rootCA PEM-formatted root CA certificate string
     /// @return The current ESP32OTAPull object for chaining
-    ESP32OTAPull &SetRootCA(const char *rootCA)
+    ESP32OTAPull& SetRootCA(const char* rootCA)
     {
-        RootCA = rootCA;
-        InsecureConnection = false;
+        m_RootCA = rootCA;
+        m_InsecureConnection = false;
         return *this;
     }
 
@@ -182,81 +72,81 @@ public:
     /// @param clientCert PEM-formatted client certificate string
     /// @param clientKey PEM-formatted private key string
     /// @return The current ESP32OTAPull object for chaining
-    ESP32OTAPull &SetClientCertificate(const char *clientCert, const char *clientKey)
+    ESP32OTAPull& SetClientCertificate(const char* clientCert, const char* clientKey)
     {
-        ClientCert = clientCert;
-        ClientKey = clientKey;
+        m_ClientCert = clientCert;
+        m_ClientKey = clientKey;
         return *this;
     }
 
     /// @brief Enable insecure HTTPS connections (skip certificate verification)
     /// @param insecure true to skip certificate verification (NOT RECOMMENDED for production)
     /// @return The current ESP32OTAPull object for chaining
-    ESP32OTAPull &SetInsecure(bool insecure = true)
+    ESP32OTAPull& SetInsecure(bool insecure = true)
     {
-        InsecureConnection = insecure;
+        m_InsecureConnection = insecure;
         if (insecure) {
-            RootCA = NULL; // Clear root CA when using insecure mode
+            m_RootCA = nullptr; // Clear root CA when using insecure mode
         }
         return *this;
     }
 
     /// @brief Return the version string of the binary, as reported by the JSON
     /// @return The firmware version
-    String GetVersion()
+    String GetVersion() const
     {
-        return CVersion;
+        return m_CVersion;
     }
 
     /// @brief Override the default "Device" id (MAC Address)
     /// @param device A string identifying the particular device (instance) (typically e.g., a MAC address)
     /// @return The current ESP32OTAPull object for chaining
-    ESP32OTAPull &OverrideDevice(const char *device)
+    ESP32OTAPull& OverrideDevice(const char* device)
     {
-        Device = device;
+        m_Device = device;
         return *this;
     }
 
     /// @brief Override the default "Board" value of ARDUINO_BOARD
     /// @param board A string identifying the board (class) being targeted
     /// @return The current ESP32OTAPull object for chaining
-    ESP32OTAPull &OverrideBoard(const char *board)
+    ESP32OTAPull& OverrideBoard(const char* board)
     {
-        Board = board;
+        m_Board = board;
         return *this;
     }
 
     /// @brief Specify a configuration string that must match any "Config" in JSON
     /// @param config An arbitrary string showing the current configuration
     /// @return The current ESP32OTAPull object for chaining
-    ESP32OTAPull &SetConfig(const char *config)
+    ESP32OTAPull& SetConfig(const char* config)
     {
-        Config = config;
+        m_Config = config;
         return *this;
     }
 
     /// @brief Specify whether downgrades (posted version is lower) are allowed
     /// @param allow_downgrades true if downgrades are allowed
     /// @return The current ESP32OTAPull object for chaining
-    ESP32OTAPull &AllowDowngrades(bool allow_downgrades)
+    ESP32OTAPull& AllowDowngrades(bool allow_downgrades)
     {
-        DowngradesAllowed = allow_downgrades;
+        m_DowngradesAllowed = allow_downgrades;
         return *this;
     }
 
     /// @brief Specify a callback function to monitor update progress
     /// @param callback Pointer to a function that is called repeatedly during update
     /// @return The current ESP32OTAPull object for chaining
-    ESP32OTAPull &SetCallback(void (*callback)(int offset, int totallength))
+    ESP32OTAPull& SetCallback(OTAPullUpdateProgressCallback callback)
     {
-        Callback = callback;
+        m_callback = callback;
         return *this;
     }
 
     /// @brief Enable extra debugging output on Serial if required.
     void EnableSerialDebug()
     {
-        SerialDebug = true;
+        m_SerialDebug = true;
     }
 
     /// @brief The main entry point for OTA Update
@@ -264,81 +154,27 @@ public:
     /// @param CurrentVersion The version # of the current (i.e. to be replaced) sketch
     /// @param ActionType The action to be performed.  May be any of DONT_DO_UPDATE, UPDATE_BUT_NO_BOOT, UPDATE_AND_BOOT (default)
     /// @return ErrorCode or HTTP failure code (see enum above)
-    int CheckForOTAUpdate(const char* JSON_URL, const char *CurrentVersion, ActionType Action = UPDATE_AND_BOOT)
-    {
-        CurrentVersion = CurrentVersion == NULL ? "" : CurrentVersion;
+    int CheckForOTAUpdate(const char* JSON_URL, const char* CurrentVersion, ActionType Action = UPDATE_AND_BOOT);
 
-		HTTPClient http;
-		ConfigureHTTPClient(http, JSON_URL);
-		
-        // Send HTTP GET request
-        int httpResponseCode = http.GET();
-		
-        if (SerialDebug) {
-            Serial.print("Got HTTP Response: ");
-            Serial.println(httpResponseCode, DEC);
-        }
+private:    
+    void ConfigureHTTPClient(HTTPClient& http, const char* url);
 
-        if (httpResponseCode != 200) {
-		   return httpResponseCode > 0 ? httpResponseCode : HTTP_FAILED;
-		}
+    int DoOTAUpdate(const char* URL, ActionType Action);
 
-		// Get the raw and the decoded stream
-		Stream& rawStream = http.getStream();
-		
-		// Parse response
-		JsonDocument doc;
-		
-		// Parse JSON object (and intercept)
-		//ReadLoggingStream loggingStream(rawStream, Serial);
-		//DeserializationError error = deserializeJson(doc, loggingStream);
-		
-		// Parse JSON object
-		DeserializationError error = deserializeJson(doc, rawStream);
-
-		// Disconnect
-		http.end();		
-
-		if (error) {
-            if (SerialDebug)  {
-                Serial.print(F("deserializeJson() failed: "));
-                Serial.println(error.f_str());
-            }
-			return JSON_PROBLEM;
-		}
-
-        String _Board    = Board.isEmpty() ? ARDUINO_BOARD : Board;
-		String _Device   = Device.isEmpty() ? WiFi.macAddress() : Device;
-        String _Config   = Config.isEmpty() ? "" : Config;
-        bool foundProfile = false;
-
-        if (SerialDebug) {
-
-            Serial.println("Looking for a configuration that matches:");
-            Serial.print("Board: ");    Serial.println(_Board);
-            Serial.print("Version: ");  Serial.println(CurrentVersion);
-            Serial.print("Device: ");   Serial.println(_Device);
-        }
-
-        // Step through the configurations looking for a match
-        for (auto config : doc["Configurations"].as<JsonArray>())
-        {
-            String CBoard   = config["Board"].isNull() ? "" : (const char *)config["Board"];
-            String CDevice  = config["Device"].isNull() ? "" : (const char *)config["Device"];
-            CVersion        = config["Version"].isNull() ? "" : (const char *)config["Version"];
-            String CConfig  = config["Config"].isNull() ? "" : (const char *)config["Config"];
-
-            if ((CBoard.isEmpty() || CBoard == _Board) &&
-                (CDevice.isEmpty() || CDevice == _Device) &&
-                (CConfig.isEmpty() || CConfig == _Config))
-            {
-                if (CVersion.isEmpty() || CVersion > String(CurrentVersion) ||
-                    (DowngradesAllowed && CVersion != String(CurrentVersion))) {
-                    return Action == DONT_DO_UPDATE ? UPDATE_AVAILABLE : DoOTAUpdate(config["URL"], Action);
-                }
-                foundProfile = true;
-            }
-        }
-        return foundProfile ? NO_UPDATE_AVAILABLE : NO_UPDATE_PROFILE_FOUND;
-    }
+private:
+    OTAPullUpdateProgressCallback m_callback{ nullptr };
+    ActionType m_Action;
+    String m_Board;
+    String m_Device;
+    String m_Config;
+    String m_CVersion;
+    bool m_DowngradesAllowed{ false };
+    bool m_SerialDebug{ false };
+    
+    // HTTPS/SSL configuration
+    const char* m_RootCA{ nullptr };
+    const char* m_ClientCert{ nullptr };
+    const char* m_ClientKey{ nullptr };
+    bool m_InsecureConnection{ false };
+    bool m_UseHTTPS{ false };
 };
